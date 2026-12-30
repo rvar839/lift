@@ -6,19 +6,21 @@ A workout log built around focus areas, made for the iPhone. You pick the areas 
 
 ## What it does
 
-- **Today**: the areas cued for the day, already selected, then every area in sections (forearm, delts, abs and so on). Tap to add or remove, then start.
-- **Logging**: each area in the workout shows one or two suggested exercises, or you search for another or type your own. An exercise opens with last time's sets and today's instruction. Weight and reps are filled in, so a set is one tap. A rest timer starts when a set is checked off. A set that beats the same set last time gets an arrow, and records are flagged.
-- **Focus**: how much of the priority volume is in for the last 7 days, and every area ranked with its sets against its weekly target. Priorities are edited here.
-- **Progress**: a trend for every lift and every focus area, body weight and tape measurements, workouts and weight lifted per week, and records.
-- **History**: every workout, with edit, repeat and delete, and a way to log a past workout.
+The app is three taps deep: an area, an exercise, a set. There is no start or finish; the first set of the day opens that day and every set after joins it.
+
+- **Today**: a short list of the areas cued for the day. Tap one. Areas trained today get a tick. "All areas" lists the rest by body region.
+- **An area**: two suggested exercises with what you did last time, or search for another or type your own.
+- **An exercise**: last time's sets, one line on what to do today, and one button to log the next set. Weight and reps are filled in and change with plus and minus. A set that beats last time gets an arrow, and records are flagged.
+- **Progress**: how much of the priority sets are in for the last 7 days, every area against its weekly target in priority order, and every lift with its trend.
+- **History**: every day you trained. Open a day to change or delete what was logged.
 
 ## How the cue works
 
 Every area has a priority score from 0 to 100. The defaults are the ranking in Bulk Focus 2017 (brachioradialis 100, posterior delt 90, serratus 80, anterior and lateral delt 70, calves 60, lower abs 50, and so on). The score does three things:
 
 - **Rank**: areas are ranked by score. Equal scores share a rank.
-- **Weekly sets**: 3 sets for a score of 0, rising in a straight line to 14 sets for a score of 100. The top number can be changed in Profile, and any area can be given its own target.
-- **Cue**: each area gets a due value: priority × how far short of the weekly target it is over the last 7 days × how recovered it is (0 if trained today, full after 2 or 3 days depending on the area). The cue is the most due areas, with a small penalty for a second area from the same body region so the list is spread out.
+- **Weekly sets**: 3 sets for a score of 0, rising in a straight line to 14 sets for a score of 100.
+- **Cue**: each area gets a due value: priority × how far short of the weekly target it was when the day began × how recovered it is (full after 2 or 3 days depending on the area). The cue is the most due areas, with a small penalty for a second area from the same body region so the list is spread out. Today's sets do not change it, so the list stays the same while you work through it.
 
 A set counts in full for the area it is logged under and as half for the other areas the exercise works.
 
@@ -57,7 +59,7 @@ Data lives in the Supabase project `lift`. There are no secrets in this reposito
 - The password is stretched on the phone (PBKDF2) before it is sent, and the server stores only a bcrypt hash of that. Eight wrong tries locks a username for 15 minutes.
 - There is no reset by email. A forgotten password has to be reset in the database (`lift.users`).
 - Each phone keeps a full copy of its user's data, so logging works offline. Changes sync when the phone is back online; if the same workout was edited on two devices, the newer edit wins.
-- Priorities, targets, rep ranges, your own exercises and body measurements are saved in the profile. Workouts made by the first version of the app still open: its broader muscle names map onto the new areas.
+- Priorities, rep ranges and your own exercises are saved in the profile. Workouts made by earlier versions of the app still open: broader muscle names map onto the new areas, and a workout that was left in progress is closed.
 
 ## Add it to the iPhone Home Screen
 

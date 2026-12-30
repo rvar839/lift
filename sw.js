@@ -1,7 +1,7 @@
 /* Lift service worker: keeps the app opening in a gym with no signal.
    Fresh files are fetched whenever the phone is online; the saved copy is the fallback. */
-const CACHE = 'lift-v2';
-const SHELL = ['./', 'index.html', 'styles.css?v=2', 'exercises.js?v=2', 'core.js?v=2', 'app.js?v=2', 'archivo.woff2', 'icon-180.png', 'manifest.webmanifest'];
+const CACHE = 'lift-v3';
+const SHELL = ['./', 'index.html', 'styles.css?v=3', 'exercises.js?v=3', 'core.js?v=3', 'app.js?v=3', 'archivo.woff2', 'icon-180.png', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

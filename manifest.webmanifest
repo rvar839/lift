@@ -1,7 +1,7 @@
 {
   "name": "Lift",
   "short_name": "Lift",
-  "description": "Pick the focus areas, log the sets, beat last time.",
+  "description": "Pick an area. Beat last time.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
