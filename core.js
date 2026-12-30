@@ -12,13 +12,21 @@ window.Lift = (function () {
   const LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   const BASE = LOCAL ? '/mock' : CFG.url;
 
-  const MUSCLES = window.LIFT_MUSCLES;
-  const MUSCLE = Object.fromEntries(MUSCLES.map(m => [m.id, m]));
-  const LIB = window.LIFT_EXERCISES.map(([id, name, muscle, sec, eq], i) => ({ id, name, muscle, sec, eq, order: i }));
+  const REGIONS = window.LIFT_REGIONS;
+  const AREAS = window.LIFT_MUSCLES;
+  const AREA = Object.fromEntries(AREAS.map(m => [m.id, m]));
+  const ALIAS = window.LIFT_ALIAS;
+  const areaId = id => (id && AREA[id]) ? id : (ALIAS[id] && AREA[ALIAS[id]] ? ALIAS[id] : null);
+  const LIB = window.LIFT_EXERCISES.map(([id, name, area, sec, eq, x], i) => Object.assign({ id, name, area, sec, eq, order: i }, x || {}));
   const LIB_BY_ID = Object.fromEntries(LIB.map(e => [e.id, e]));
 
   const DAY = 864e5;
-  const DEFAULTS = { name: '', unit: 'lb', sets: 3, reps: 8, rest: 120, target: 10, plan: {}, locs: [], custom: [], tr: {}, u: 0 };
+  // sets: sets for a new exercise. cue: areas cued per session. top: weekly sets for a 100-point area.
+  // va / tg: priority and weekly-set overrides per area. rr / inc: rep range and weight step per exercise.
+  // meas: body measurements. reps, target, plan and tr are left from the first version.
+  const DEFAULTS = { name: '', unit: 'lb', sets: 3, reps: 8, rest: 120, target: 10, plan: {}, locs: [], custom: [], tr: {},
+    va: {}, tg: {}, cue: 6, top: 14, rr: {}, inc: {}, meas: [], u: 0 };
+  const fresh = extra => Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), extra || {});
   const K = { session: 'lift.session', db: id => 'lift.db.' + id };
 
   const S = { session: null, db: null, ver: 0, sync: { state: 'idle', at: 0 }, onChange: () => {} };
@@ -62,7 +70,7 @@ window.Lift = (function () {
     const d = read(K.db(userId)) || {};
     return {
       workouts: d.workouts || {},
-      profile: Object.assign({}, DEFAULTS, d.profile || {}),
+      profile: fresh(d.profile),
       rev: d.rev || 0,
       dirty: d.dirty || {},
       profDirty: !!d.profDirty
@@ -167,7 +175,7 @@ window.Lift = (function () {
         }
       }
       if (r.profile && r.profile.updated_at > (db.profile.u || 0)) {
-        db.profile = Object.assign({}, DEFAULTS, r.profile.data, { u: r.profile.updated_at });
+        db.profile = fresh(Object.assign({}, r.profile.data, { u: r.profile.updated_at }));
         db.profDirty = false;
         changed = true;
       }
@@ -203,18 +211,23 @@ window.Lift = (function () {
     S.db.dirty[id] = 1; S.ver++; saveSoon(); syncSoon();
   }
 
-  function exercise(id) {
-    return LIB_BY_ID[id] || (P().custom || []).find(e => e.id === id)
-      || { id, name: 'Removed exercise', muscle: 'chest', sec: [], eq: 'other', order: 9999 };
-  }
-  const allExercises = () => LIB.concat((P().custom || []).map((e, i) => Object.assign({ sec: [], order: 5000 + i }, e)));
 
-  function addCustom(name, muscle, eq) {
-    const e = { id: 'c-' + uuid().slice(0, 8), name: name.trim(), muscle, sec: [], eq };
+  // ---------- exercises ----------
+  const norm = (e, i) => ({ id: e.id, name: e.name, area: areaId(e.area || e.muscle) || 'chest', sec: (e.sec || []).map(areaId).filter(Boolean), eq: e.eq || 'other', order: 5000 + i, custom: true });
+  function exercise(id) {
+    if (LIB_BY_ID[id]) return LIB_BY_ID[id];
+    const list = P().custom || [], i = list.findIndex(e => e.id === id);
+    return i >= 0 ? norm(list[i], i) : { id, name: 'Removed exercise', area: 'chest', sec: [], eq: 'other', order: 9999 };
+  }
+  const allExercises = () => LIB.concat((P().custom || []).map(norm));
+  function addCustom(name, area, eq) {
+    const e = { id: 'c-' + uuid().slice(0, 8), name: name.trim(), muscle: area, sec: [], eq: eq || 'other' };
     P().custom = (P().custom || []).concat([e]);
     touchProfile();
-    return e;
+    return exercise(e.id);
   }
+  // The area an exercise was logged under. Usually its own main area.
+  const entryArea = e => areaId(e.a) || exercise(e.id).area;
 
   // ---------- units and formatting ----------
   const conv = (w, from, to) => (!w || from === to) ? w : (from === 'kg' ? w * 2.2046226 : w / 2.2046226);
@@ -236,13 +249,14 @@ window.Lift = (function () {
     return d.getTime();
   }
   const addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return d.getTime(); };
+  const daysAgo = t => Math.round((startOfDay(Date.now()) - startOfDay(t)) / DAY);
   function fmtDate(t, withYear) {
     const d = new Date(t);
     const y = withYear || d.getFullYear() !== new Date().getFullYear();
     return `${MONTHS[d.getMonth()]} ${d.getDate()}${y ? ', ' + d.getFullYear() : ''}`;
   }
   function fmtAgo(t) {
-    const n = Math.round((startOfDay(Date.now()) - startOfDay(t)) / DAY);
+    const n = daysAgo(t);
     if (n <= 0) return 'Today';
     if (n === 1) return 'Yesterday';
     if (n < 14) return n + ' days ago';
@@ -306,11 +320,15 @@ window.Lift = (function () {
       arr.forEach((s, n) => {
         s.top = Math.max(...s.sets.map(x => x.w));
         s.reps = Math.max(...s.sets.map(x => x.r));
+        s.rt = s.sets.reduce((a, x) => a + x.r, 0);
         s.vol = s.sets.reduce((a, x) => a + x.w * x.r, 0);
         s.e1 = Math.max(...s.sets.map(x => e1rm(x.w, x.r)));
         s.best = loaded ? s.e1 : s.reps;
         s.prev = best;
         s.pr = n > 0 && s.best > best;
+        // Beat the session before it: a better top set, or more work at the same top weight or heavier.
+        const p = arr[n - 1];
+        s.up = !!p && (loaded ? (s.e1 > p.e1 + 1e-6 || (s.top >= p.top && s.vol > p.vol + 1e-6)) : s.rt > p.rt);
         if (s.pr) prs.push({ id, t: s.t, wid: s.wid, value: s.best, prev: best, mode: arr.mode });
         best = Math.max(best, s.best);
       });
@@ -323,100 +341,142 @@ window.Lift = (function () {
   const finished = () => index().list.filter(w => w.end);
   const active = () => index().list.find(w => !w.end) || null;
   const sessions = id => index().byEx[id] || [];
+  const before = (id, w) => sessions(id).filter(s => s.wid !== w.id && s.t < w.start);
   // The last time this exercise was done before workout w
-  function lastSession(id, w) {
-    const arr = sessions(id);
-    for (let i = arr.length - 1; i >= 0; i--) if (arr[i].wid !== w.id && arr[i].t < w.start) return arr[i];
-    return null;
-  }
+  function lastSession(id, w) { const arr = before(id, w); return arr[arr.length - 1] || null; }
   // Best result before workout w, to flag records while logging
   function bestBefore(id, w) {
-    const arr = sessions(id); let best = 0, n = 0;
-    for (const s of arr) if (s.wid !== w.id && s.t < w.start) { best = Math.max(best, s.best); n++; }
-    return { best, n, mode: arr.mode || null };
+    const arr = before(id, w);
+    return { best: arr.reduce((b, s) => Math.max(b, s.best), 0), n: arr.length, mode: sessions(id).mode || null };
   }
 
-  const targetReps = id => (P().tr || {})[id] || P().reps;
-  function step(ex, unit) {
-    if (unit === 'kg') return ex.eq === 'dumbbell' ? 2 : 2.5;
-    return 5;
+  // ---------- progressive resistance ----------
+  // Every exercise works inside a rep range. Add reps until every set reaches the top of the range,
+  // then add the smallest step of weight and start again from the bottom.
+  const RANGES = [[5, 8], [6, 10], [8, 12], [10, 15], [12, 20], [15, 25]];
+  function range(id) {
+    const p = P(), r = (p.rr || {})[id];
+    if (r && r.length === 2) return r;
+    const t = (p.tr || {})[id];
+    if (t) return [Math.max(1, t - 4), t];
+    return AREA[exercise(id).area].reps;
   }
-  // What to load today: same sets as last time, heavier once every set reaches the target reps.
+  function step(id, unit, w) {
+    const own = (P().inc || {})[id];
+    if (own > 0) return own;
+    if (unit === 'kg') return w < 10 ? 1 : exercise(id).eq === 'dumbbell' ? 2 : 2.5;
+    return w < 20 ? 2.5 : 5;
+  }
+  /* What to do today for one exercise.
+     state: first (no history), up (add weight), hold (same weight, add reps), stall (three sessions
+     without progress), reps (no weight used, add reps). */
   function planFor(id, w) {
-    const p = P(), ex = exercise(id), target = targetReps(id), unit = w.unit || p.unit;
-    const last = lastSession(id, w);
+    const p = P(), unit = w.unit || p.unit, [lo, hi] = range(id);
+    const hist = before(id, w), last = hist[hist.length - 1] || null;
     if (!last) {
       return {
-        last: null,
-        sets: Array.from({ length: p.sets }, () => ({ w: null, r: target })),
-        hint: `First time logging this. Start with a weight you can move for ${target} clean reps.`
+        last: null, lo, hi, state: 'first', lastText: '',
+        sets: Array.from({ length: p.sets }, () => ({ w: null, r: lo })),
+        today: `First time. Find a weight you can move for ${lo} to ${hi} clean reps.`
       };
     }
-    const prev = last.sets.map(s => ({ w: s.w ? half(conv(s.w, p.unit, unit)) : 0, r: s.r }));
-    let sets, hint;
-    const text = setsText(prev);
+    const prev = last.sets.map(s => ({ w: s.w ? (p.unit === unit ? s.w : half(conv(s.w, p.unit, unit))) : 0, r: s.r }));
+    const lastText = `${setsText(prev)}${prev.some(s => s.w) ? ' ' + unit : ''}, ${fmtAgo(last.t).toLowerCase()}`;
+    let sets, today, state;
     if (prev.every(s => !s.w)) {
-      sets = prev.map(s => ({ w: null, r: s.r }));
-      hint = `Last time ${text}. Add a rep to any set.`;
-    } else if (prev.every(s => s.r >= target)) {
-      const inc = step(ex, unit);
-      sets = prev.map(s => ({ w: s.w ? s.w + inc : null, r: target }));
-      hint = `Last time ${text}. Every set reached ${target}, so add ${fmtW(inc)} ${unit}.`;
+      state = 'reps';
+      sets = prev.map(s => ({ w: null, r: s.r + 1 }));
+      today = prev.every(s => s.r >= hi) ? `Every set reached ${hi}. Add weight, or keep adding reps.` : 'Add a rep to any set.';
+    } else if (prev.every(s => s.r >= hi)) {
+      state = 'up';
+      const topW = Math.max(...prev.map(s => s.w)), inc = step(id, unit, topW);
+      sets = prev.map(s => ({ w: s.w ? s.w + inc : null, r: lo }));
+      today = `Every set reached ${hi}. Go up to ${fmtW(topW + inc)} ${unit} and aim for ${lo} or more.`;
     } else {
-      sets = prev.map(s => ({ w: s.w || null, r: target }));
-      hint = `Last time ${text}. Stay at this weight until every set reaches ${target}.`;
+      state = 'hold';
+      const topW = Math.max(...prev.map(s => s.w));
+      sets = prev.map(s => ({ w: s.w || null, r: Math.min(hi, s.r + 1) }));
+      today = `Stay at ${fmtW(topW)} ${unit}. Add a rep where you can until every set reaches ${hi}.`;
+      const h3 = hist.slice(-3);
+      if (h3.length === 3 && h3.every(s => s.top === h3[0].top) && h3[2].rt <= h3[0].rt && h3[1].rt <= h3[0].rt) {
+        state = 'stall';
+        // drop about a tenth, and at least one step
+        const st = step(id, unit, topW - 0.01), down = Math.max(st, topW - Math.max(st, Math.round(topW * 0.1 / st) * st));
+        today = `Three sessions at ${fmtW(topW)} ${unit} without more reps. Drop to ${fmtW(down)} ${unit} and rebuild, or swap the exercise.`;
+      }
     }
     while (sets.length < p.sets) sets.push(Object.assign({}, sets[sets.length - 1]));
-    return { last, prev, sets, hint };
+    return { last, prev, lo, hi, state, lastText, sets, today };
   }
-  function newEntry(id, w) {
-    return { id, sets: planFor(id, w).sets.map(s => ({ w: s.w, r: s.r, done: false })) };
+  function newEntry(id, w, area) {
+    const e = { id, sets: planFor(id, w).sets.map(s => ({ w: s.w, r: s.r, done: false })) };
+    if (areaId(area)) e.a = areaId(area);
+    return e;
+  }
+  // How a logged set compares with the same set last time: 1 better, 0 the same, -1 less, null nothing to compare.
+  function setVs(s, pv) {
+    if (!s.done || !(s.r > 0)) return null;
+    if (!pv) return 1;
+    const a = s.w || 0, b = pv.w || 0;
+    if (a === b) return s.r > pv.r ? 1 : s.r === pv.r ? 0 : -1;
+    if (a && b) { const x = e1rm(a, s.r), y = e1rm(b, pv.r); return x > y + 1e-6 ? 1 : x < y - 1e-6 ? -1 : 0; }
+    return a > b ? 1 : -1;
   }
 
+  // ---------- workouts ----------
   function stats(w) {
-    const unit = P().unit; let sets = 0, vol = 0; const mus = {};
+    const unit = P().unit; let sets = 0, vol = 0; const mus = {}, order = [];
     for (const e of w.ex || []) {
-      const ex = exercise(e.id);
+      const a = entryArea(e);
       for (const s of e.sets || []) {
         if (!s.done || !(s.r > 0)) continue;
         sets++; vol += (conv(s.w || 0, w.unit || unit, unit) || 0) * s.r;
-        mus[ex.muscle] = (mus[ex.muscle] || 0) + 1;
+        if (!mus[a]) { mus[a] = 0; order.push(a); }
+        mus[a]++;
       }
     }
-    const muscles = Object.keys(mus).sort((a, b) => mus[b] - mus[a]);
-    return { sets, vol, muscles, mus, dur: (w.end || Date.now()) - w.start, exCount: (w.ex || []).length };
+    return { sets, vol, muscles: order, mus, dur: (w.end || Date.now()) - w.start, exCount: (w.ex || []).length };
   }
-  const GROUPS = {
-    Push: ['chest', 'shoulders', 'triceps'], Pull: ['back', 'traps', 'biceps', 'forearms'],
-    Legs: ['quads', 'hamstrings', 'glutes', 'calves']
-  };
-  // "Push", "Legs", "Upper body", or "Chest and triceps". Names keep the order given.
+  // The areas of a workout in the order they were picked, then any that only show up through an exercise.
+  function sections(w) {
+    const out = [];
+    (w.focus || []).forEach(id => { const a = areaId(id); if (a && !out.includes(a)) out.push(a); });
+    (w.ex || []).forEach(e => { const a = entryArea(e); if (!out.includes(a)) out.push(a); });
+    return out;
+  }
+  // One or two areas are named. More than that is named by body region: "Forearm, delts and abs".
   function muscleLabel(ids) {
-    if (!ids || !ids.length) return '';
-    const set = new Set(ids), count = g => GROUPS[g].filter(m => set.has(m)).length;
-    const push = count('Push'), pull = count('Pull'), legs = count('Legs'), main = ids.filter(m => m !== 'abs').length;
-    if (push && pull && legs && main >= 5) return 'Full body';
-    if (!legs && push >= 2 && pull >= 2) return 'Upper body';
-    if (legs >= 3 && legs === main) return 'Legs';
-    if (push === 3 && main === 3) return 'Push';
-    if (pull === main && set.has('back') && set.has('biceps')) return 'Pull';
-    const names = ids.map((id, i) => i ? MUSCLE[id].name.toLowerCase() : MUSCLE[id].name);
-    return names.length > 3 ? `${names[0]}, ${names[1]} and more` : listText(names);
+    ids = (ids || []).map(areaId).filter(Boolean);
+    if (!ids.length) return '';
+    let names = ids.map(id => AREA[id].name);
+    if (ids.length > 2) names = [...new Set(ids.map(id => AREA[id].region))].map(r => { const x = REGIONS.find(g => g.id === r); return x.short || x.name; });
+    names = names.map((n, i) => i ? n.toLowerCase() : n);
+    return names.length > 3 ? `${names[0]}, ${names[1]} and ${names.length - 2} more` : listText(names);
   }
-  const autoName = w => muscleLabel(stats(w).muscles.slice(0, 4)) || 'Workout';
+  const autoName = w => muscleLabel(sections(w)) || 'Workout';
   const title = w => (w.name || '').trim() || autoName(w);
 
-  // Sets per muscle between two times. A set counts in full for the main muscle and half for helpers.
-  function muscleSets(from, to) {
+  // ---------- focus areas ----------
+  const prio = id => { const v = (P().va || {})[id]; return v == null ? AREA[id].va : v; };
+  function target(id) {
+    const own = (P().tg || {})[id];
+    if (own != null) return own;
+    const top = P().top || 14;
+    return Math.max(1, Math.round(3 + prio(id) / 100 * (top - 3)));
+  }
+  // Sets per area between two times. A set counts in full for the area it was logged under
+  // and as half for every other area the exercise works.
+  function areaSets(from, to) {
     const out = {};
     for (const w of index().list) {
       if (w.start < from || w.start >= to) continue;
       for (const e of w.ex || []) {
         const n = (e.sets || []).filter(s => s.done && s.r > 0).length;
         if (!n) continue;
-        const ex = exercise(e.id);
-        out[ex.muscle] = (out[ex.muscle] || 0) + n;
-        for (const m of ex.sec || []) out[m] = (out[m] || 0) + n * 0.5;
+        const ex = exercise(e.id), main = entryArea(e);
+        out[main] = (out[main] || 0) + n;
+        const helpers = new Set(ex.sec || []); helpers.add(ex.area); helpers.delete(main);
+        helpers.forEach(m => { out[m] = (out[m] || 0) + n * 0.5; });
       }
     }
     return out;
@@ -426,11 +486,55 @@ window.Lift = (function () {
     for (const w of index().list) {
       for (const e of w.ex || []) {
         if (!(e.sets || []).some(s => s.done && s.r > 0)) continue;
-        const m = exercise(e.id).muscle;
+        const m = entryArea(e);
         if (!out[m]) out[m] = w.start;
       }
     }
     return out;
+  }
+  /* The board: every area with its priority, rank, sets in the last 7 days against its target,
+     and how due it is. Due = priority × how far short of the target × how recovered.
+     gap is the same without recovery: how much priority volume is still missing. */
+  let bd = null;
+  function board() {
+    const day = startOfDay(Date.now());
+    if (bd && bd.ver === S.ver && bd.day === day) return bd;
+    const sets = areaSets(addDays(day, -6), addDays(day, 1)), last = lastTrained();
+    const scores = [...new Set(AREAS.map(a => prio(a.id)).filter(v => v > 0))].sort((a, b) => b - a);
+    const rows = AREAS.map(a => {
+      const pr = prio(a.id), tg = target(a.id), n = sets[a.id] || 0, t = last[a.id] || 0;
+      const days = t ? Math.max(0, daysAgo(t)) : null;
+      const short = Math.max(0, 1 - n / tg);
+      const ready = days == null ? 1 : days === 0 ? 0 : Math.min(1, days / (a.rest || 2));
+      return { a, id: a.id, pr, rank: pr > 0 ? scores.indexOf(pr) + 1 : 0, tg, n, t, days, short, ready, gap: pr * short, due: (0.08 + 0.92 * pr / 100) * short * ready };
+    });
+    let num = 0, den = 0, hit = 0, cnt = 0;
+    rows.forEach(x => { if (x.pr > 0) { num += x.pr * Math.min(1, x.n / x.tg); den += x.pr; cnt++; if (x.n >= x.tg) hit++; } });
+    bd = { ver: S.ver, day, rows, by: Object.fromEntries(rows.map(x => [x.id, x])), score: den ? num / den : 0, hit, cnt };
+    return bd;
+  }
+  // Today's cue: the most due areas, spread across the body so one region does not fill the list.
+  function cue(n, skip) {
+    const left = board().rows.filter(x => x.due > 0.04 && !(skip || []).includes(x.id)), out = [], used = {};
+    n = n == null ? (P().cue || 6) : n;
+    while (out.length < n && left.length) {
+      let bi = 0, bv = -1;
+      left.forEach((x, i) => { const v = x.due * Math.pow(0.88, used[x.a.region] || 0); if (v > bv + 1e-9) { bv = v; bi = i; } });
+      const x = left.splice(bi, 1)[0];
+      used[x.a.region] = (used[x.a.region] || 0) + 1;
+      out.push(x);
+    }
+    return out.sort((a, b) => b.pr - a.pr).map(x => x.id);
+  }
+  // Exercises for an area: the ones done most recently first, then the built-in order.
+  function areaExercises(id, w) {
+    const tOf = e => { const s = w ? lastSession(e.id, w) : sessions(e.id)[sessions(e.id).length - 1]; return s ? s.t : 0; };
+    return allExercises().filter(e => e.area === id).map(e => ({ e, t: tOf(e) }))
+      .sort((a, b) => (b.t - a.t) || (a.e.order - b.e.order)).map(x => x.e);
+  }
+  function suggest(id, w, n) {
+    const have = new Set((w.ex || []).map(e => e.id));
+    return areaExercises(id, w).filter(e => !have.has(e.id)).slice(0, n || 2);
   }
 
   // Change in each lift between its first and latest session inside the range
@@ -442,32 +546,70 @@ window.Lift = (function () {
       if (!arr.length) continue;
       const first = arr[0], last = arr[arr.length - 1];
       out.push({
-        id, mode: all.mode, n: arr.length, total: all.length, points: arr.map(s => ({ t: s.t, v: s.best })),
-        first: first.best, last: last.best, lastT: last.t,
+        id, area: exercise(id).area, mode: all.mode, n: arr.length, total: all.length, points: arr.map(s => ({ t: s.t, v: s.best })),
+        first: first.best, last: last.best, lastT: last.t, ups: arr.filter(s => s.up).length,
         delta: last.best - first.best, pct: arr.length > 1 && first.best ? (last.best - first.best) / first.best : null
       });
     }
     return out.sort((a, b) => b.n - a.n || b.lastT - a.lastT);
   }
+  // Average change across the lifts of each area
+  function areaTrends(from) {
+    const out = {};
+    trends(from).forEach(t => {
+      if (t.pct == null) return;
+      const o = out[t.area] || (out[t.area] = { sum: 0, n: 0 });
+      o.sum += t.pct; o.n++;
+    });
+    for (const k in out) out[k].pct = out[k].sum / out[k].n;
+    return out;
+  }
+
+  // ---------- body measurements ----------
+  const METRICS = [
+    { id: 'bw', name: 'Body weight', mass: true }, { id: 'forearm', name: 'Forearm' }, { id: 'shoulders', name: 'Shoulders' },
+    { id: 'arm', name: 'Upper arm' }, { id: 'neck', name: 'Neck' }, { id: 'chest', name: 'Chest' },
+    { id: 'waist', name: 'Waist' }, { id: 'calf', name: 'Calf' }, { id: 'thigh', name: 'Thigh' }
+  ];
+  const METRIC = Object.fromEntries(METRICS.map(m => [m.id, m]));
+  const measUnit = k => METRIC[k].mass ? P().unit : (P().unit === 'kg' ? 'cm' : 'in');
+  function measConv(v, from, to) {
+    if (from === to) return v;
+    if (from === 'kg' || from === 'lb') return conv(v, from, to);
+    return from === 'cm' ? v / 2.54 : v * 2.54;
+  }
+  function measSeries(k) {
+    const u = measUnit(k);
+    return (P().meas || []).filter(m => m.k === k).sort((a, b) => a.t - b.t)
+      .map(m => ({ t: m.t, v: Math.round(measConv(m.v, m.u || u, u) * 10) / 10 }));
+  }
+  function addMeas(k, v, t) {
+    const p = P();
+    p.meas = (p.meas || []).concat([{ t: t || Date.now(), k, v, u: measUnit(k) }]).slice(-2000);
+    touchProfile();
+  }
+  function delMeas(k, t) { const p = P(); p.meas = (p.meas || []).filter(m => !(m.k === k && m.t === t)); touchProfile(); }
 
   function exportData() {
     return JSON.stringify({
       app: 'Lift', exported: new Date().toISOString(), user: S.session.user.username,
       profile: P(), workouts: finished().map(w => Object.assign({}, w, {
-        ex: (w.ex || []).map(e => Object.assign({ name: exercise(e.id).name }, e))
+        ex: (w.ex || []).map(e => Object.assign({ name: exercise(e.id).name, area: AREA[entryArea(e)].name }, e))
       }))
     }, null, 2);
   }
 
   return {
-    S, MUSCLES, MUSCLE, GROUPS, DAY, MONTHS, MONTHS_LONG, DAYS, DAYS_LONG,
+    S, REGIONS, AREAS, AREA, areaId, RANGES, METRICS, METRIC, DAY, MONTHS, MONTHS_LONG, DAYS, DAYS_LONG,
     boot, signIn, signUp, signOut, changePassword, status, invite, sync, pending,
     P, touchProfile, commit, removeWorkout, uuid,
-    exercise, allExercises, addCustom,
+    exercise, allExercises, addCustom, entryArea,
     conv, half, fmtW, fmtInt, fmtSets, fmtDate, fmtAgo, fmtTime, fmtDur, fmtClock, listText, setsText,
-    startOfDay, weekStart, addDays, e1rm,
-    workouts, finished, active, sessions, lastSession, bestBefore, targetReps, planFor, newEntry,
-    stats, muscleLabel, autoName, title, muscleSets, lastTrained, trends, exportData,
+    startOfDay, weekStart, addDays, daysAgo, e1rm,
+    workouts, finished, active, sessions, lastSession, bestBefore, range, step, planFor, newEntry, setVs,
+    stats, sections, muscleLabel, autoName, title,
+    prio, target, areaSets, lastTrained, board, cue, areaExercises, suggest, trends, areaTrends,
+    measUnit, measSeries, addMeas, delMeas, exportData,
     prs: () => index().prs
   };
 })();

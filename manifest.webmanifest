@@ -1,7 +1,7 @@
 {
   "name": "Lift",
   "short_name": "Lift",
-  "description": "Log workouts, track every muscle, and see your lifts go up.",
+  "description": "Pick the focus areas, log the sets, beat last time.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
