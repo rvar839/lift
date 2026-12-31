@@ -1,7 +1,7 @@
 {
   "name": "Lift",
   "short_name": "Lift",
-  "description": "Pick an area. Beat last time.",
+  "description": "Three muscles a day. Log it and go.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

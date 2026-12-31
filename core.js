@@ -1,4 +1,4 @@
-/* Lift core: accounts, local storage, cloud sync and all the training maths.
+/* Lift core: accounts, local storage, cloud sync, the log and its numbers.
    No UI in this file. app.js draws the screens. */
 window.Lift = (function () {
   'use strict';
@@ -21,10 +21,9 @@ window.Lift = (function () {
   const LIB_BY_ID = Object.fromEntries(LIB.map(e => [e.id, e]));
 
   const DAY = 864e5;
-  // sets: sets for a new exercise. cue: areas cued per session. top: weekly sets for a 100-point area.
-  // va / tg: priority and weekly-set overrides per area. rr / inc: rep range and weight step per exercise.
-  // reps, target, plan, tr and meas are left from earlier versions.
-  const DEFAULTS = { name: '', unit: 'lb', sets: 3, reps: 8, rest: 120, target: 10, plan: {}, locs: [], custom: [], tr: {},
+  // goal: muscles to log each day. va: priority score overrides per muscle. custom: the user's own exercises.
+  // The other fields are left from earlier versions and are kept so old profiles still load.
+  const DEFAULTS = { name: '', unit: 'lb', goal: 3, sets: 3, reps: 8, rest: 120, target: 10, plan: {}, locs: [], custom: [], tr: {},
     va: {}, tg: {}, cue: 6, top: 14, rr: {}, inc: {}, meas: [], u: 0 };
   const fresh = extra => Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), extra || {});
   const K = { session: 'lift.session', db: id => 'lift.db.' + id };
@@ -237,7 +236,6 @@ window.Lift = (function () {
     return (Math.round(n * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
   }
   const fmtInt = n => Math.round(n).toLocaleString('en-US');
-  const fmtSets = n => (Math.round(n * 2) / 2).toLocaleString('en-US', { maximumFractionDigits: 1 });
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -257,22 +255,6 @@ window.Lift = (function () {
     if (n < 14) return n + ' days ago';
     if (n < 60) return Math.round(n / 7) + ' weeks ago';
     return Math.round(n / 30) + ' months ago';
-  }
-  function fmtClock(ms) {
-    const s = Math.max(0, Math.floor(ms / 1000));
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
-    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
-  }
-  function listText(a) {
-    if (a.length < 2) return a[0] || '';
-    return a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
-  }
-  // "185 × 8, 8, 7"  or  "185 × 8, 195 × 6"  or  "10, 9, 8 reps"
-  function setsText(sets) {
-    if (!sets.length) return '';
-    if (sets.every(s => !s.w)) return sets.map(s => s.r).join(', ') + ' reps';
-    if (sets.every(s => s.w === sets[0].w)) return `${fmtW(sets[0].w)} × ${sets.map(s => s.r).join(', ')}`;
-    return sets.map(s => `${fmtW(s.w)} × ${s.r}`).join(', ');
   }
 
   // ---------- training maths ----------
@@ -325,132 +307,14 @@ window.Lift = (function () {
   }
   const workouts = () => index().list;
   const sessions = id => index().byEx[id] || [];
-  const before = (id, w) => sessions(id).filter(s => s.wid !== w.id && s.t < w.start);
-  // The last time this exercise was done before workout w
-  function lastSession(id, w) { const arr = before(id, w); return arr[arr.length - 1] || null; }
-  // Best result before workout w, to flag records while logging
-  function bestBefore(id, w) {
-    const arr = before(id, w);
-    return { best: arr.reduce((b, s) => Math.max(b, s.best), 0), n: arr.length, mode: sessions(id).mode || null };
-  }
-
-  // ---------- progressive resistance ----------
-  // Every exercise works inside a rep range. Add reps until every set reaches the top of the range,
-  // then add the smallest step of weight and start again from the bottom.
-  const RANGES = [[5, 8], [6, 10], [8, 12], [10, 15], [12, 20], [15, 25]];
-  function range(id) {
-    const p = P(), r = (p.rr || {})[id];
-    if (r && r.length === 2) return r;
-    const t = (p.tr || {})[id];
-    if (t) return [Math.max(1, t - 4), t];
-    return AREA[exercise(id).area].reps;
-  }
-  function step(id, unit, w) {
-    const own = (P().inc || {})[id];
-    if (own > 0) return own;
-    if (unit === 'kg') return w < 10 ? 1 : exercise(id).eq === 'dumbbell' ? 2 : 2.5;
-    return w < 20 ? 2.5 : 5;
-  }
-  /* What to do today for one exercise.
-     state: first (no history), up (add weight), hold (same weight, add reps), stall (three sessions
-     without progress), reps (no weight used, add reps). */
-  function planFor(id, w) {
-    const p = P(), unit = w.unit || p.unit, [lo, hi] = range(id);
-    const hist = before(id, w), last = hist[hist.length - 1] || null;
-    if (!last) {
-      return {
-        last: null, lo, hi, state: 'first', lastText: '',
-        sets: Array.from({ length: p.sets }, () => ({ w: null, r: lo })),
-        today: `First time. Pick a weight for ${lo} to ${hi} reps.`
-      };
-    }
-    const prev = last.sets.map(s => ({ w: s.w ? (p.unit === unit ? s.w : half(conv(s.w, p.unit, unit))) : 0, r: s.r }));
-    const lastText = setsText(prev);
-    let sets, today, state;
-    if (prev.every(s => !s.w)) {
-      state = 'reps';
-      sets = prev.map(s => ({ w: null, r: s.r + 1 }));
-      today = prev.every(s => s.r >= hi) ? 'Add weight, or one more rep.' : 'Add a rep.';
-    } else if (prev.every(s => s.r >= hi)) {
-      state = 'up';
-      const topW = Math.max(...prev.map(s => s.w)), inc = step(id, unit, topW);
-      sets = prev.map(s => ({ w: s.w ? s.w + inc : null, r: lo }));
-      today = `Go up to ${fmtW(topW + inc)} ${unit}.`;
-    } else {
-      state = 'hold';
-      const topW = Math.max(...prev.map(s => s.w));
-      sets = prev.map(s => ({ w: s.w || null, r: Math.min(hi, s.r + 1) }));
-      today = 'Same weight. Add a rep.';
-      const h3 = hist.slice(-3);
-      if (h3.length === 3 && h3.every(s => s.top === h3[0].top) && h3[2].rt <= h3[0].rt && h3[1].rt <= h3[0].rt) {
-        state = 'stall';
-        // drop about a tenth, and at least one step
-        const st = step(id, unit, topW - 0.01), down = Math.max(st, topW - Math.max(st, Math.round(topW * 0.1 / st) * st));
-        today = `Stuck for 3 sessions. Drop to ${fmtW(down)} ${unit}, or swap the exercise.`;
-      }
-    }
-    while (sets.length < p.sets) sets.push(Object.assign({}, sets[sets.length - 1]));
-    return { last, prev, lo, hi, state, lastText, sets, today };
-  }
-  // How a logged set compares with the same set last time: 1 better, 0 the same, -1 less, null nothing to compare.
-  function setVs(s, pv) {
-    if (!s.done || !(s.r > 0)) return null;
-    if (!pv) return 1;
-    const a = s.w || 0, b = pv.w || 0;
-    if (a === b) return s.r > pv.r ? 1 : s.r === pv.r ? 0 : -1;
-    if (a && b) { const x = e1rm(a, s.r), y = e1rm(b, pv.r); return x > y + 1e-6 ? 1 : x < y - 1e-6 ? -1 : 0; }
-    return a > b ? 1 : -1;
-  }
 
   // ---------- workouts ----------
   function stats(w) {
-    const unit = P().unit; let sets = 0, vol = 0; const mus = {}, order = [];
-    for (const e of w.ex || []) {
-      const a = entryArea(e);
-      for (const s of e.sets || []) {
-        if (!s.done || !(s.r > 0)) continue;
-        sets++; vol += (conv(s.w || 0, w.unit || unit, unit) || 0) * s.r;
-        if (!mus[a]) { mus[a] = 0; order.push(a); }
-        mus[a]++;
-      }
-    }
-    return { sets, vol, muscles: order, mus, dur: (w.end || Date.now()) - w.start, exCount: (w.ex || []).length };
+    let sets = 0;
+    for (const e of w.ex || []) for (const s of e.sets || []) if (s.done && s.r > 0) sets++;
+    return { sets };
   }
-  // One or two areas are named. More than that is named by body region: "Forearm, delts and abs".
-  function muscleLabel(ids) {
-    ids = (ids || []).map(areaId).filter(Boolean);
-    if (!ids.length) return '';
-    let names = ids.map(id => AREA[id].name);
-    if (ids.length > 2) names = [...new Set(ids.map(id => AREA[id].region))].map(r => { const x = REGIONS.find(g => g.id === r); return x.short || x.name; });
-    names = names.map((n, i) => i ? n.toLowerCase() : n);
-    return names.length > 3 ? `${names[0]}, ${names[1]} and ${names.length - 2} more` : listText(names);
-  }
-  const title = w => (w.name || '').trim() || muscleLabel(stats(w).muscles) || 'Workout';
-
-  // ---------- the day ----------
-  // There is no start or finish. The first set of the day opens that day's workout and every set after joins it.
   const today0 = () => startOfDay(Date.now());
-  const todayWorkout = () => index().list.find(w => startOfDay(w.start) === today0()) || null;
-  const blank = () => ({ id: '', start: Date.now(), end: Date.now(), unit: P().unit, ex: [] });
-  const entryOf = (w, id, area) => (w && w.ex || []).find(e => e.id === id && entryArea(e) === area) || null;
-  function logSet(wid, id, area, weight, reps) {
-    const now = Date.now();
-    let w = wid ? S.db.workouts[wid] : todayWorkout();
-    if (!w || w.del) w = Object.assign(blank(), { id: uuid() });
-    let e = entryOf(w, id, area);
-    if (!e) { e = { id, a: area, sets: [] }; w.ex.push(e); }
-    e.sets.push({ w: weight > 0 ? weight : null, r: reps, done: true });
-    if (startOfDay(w.start) === today0()) w.end = now;
-    commit(w);
-    return w;
-  }
-  function removeSet(wid, id, area, i) {
-    const w = S.db.workouts[wid], e = entryOf(w, id, area);
-    if (!e) return;
-    e.sets.splice(i, 1);
-    if (!e.sets.length) w.ex.splice(w.ex.indexOf(e), 1);
-    if (!stats(w).sets) removeWorkout(w.id); else commit(w);
-  }
   // Workouts left open by the first version of the app are closed, or dropped if nothing was logged.
   function closeOpen() {
     Object.values(S.db.workouts).filter(w => !w.del && !w.end).forEach(w => {
@@ -461,99 +325,129 @@ window.Lift = (function () {
     });
   }
 
-  // ---------- focus areas ----------
+  // ---------- logging ----------
+  // One entry is one line of the log: an exercise under a muscle, with a weight and reps × sets.
+  // Each day keeps one workout; an entry joins the workout of its date.
+  const two = n => String(n).padStart(2, '0');
+  const isoDay = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
+  function parseDay(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+    return m ? Math.min(new Date(+m[1], +m[2] - 1, +m[3]).getTime(), today0()) : today0();
+  }
+  const uniform = (weight, reps, sets) => Array.from({ length: sets }, () => ({ w: weight > 0 ? weight : null, r: reps, done: true }));
+  function logEntry(dayT, id, area, weight, reps, sets) {
+    const d0 = startOfDay(dayT), now = Date.now(), p = P();
+    let w = index().list.find(x => startOfDay(x.start) === d0);
+    if (!w) { const t = d0 === today0() ? now : d0 + 12 * 36e5; w = { id: uuid(), start: t, end: t, unit: p.unit, ex: [] }; }
+    const wu = w.unit || p.unit;
+    w.ex.push({ id, a: area, sets: uniform(wu === p.unit ? weight : half(conv(weight, p.unit, wu)), reps, sets) });
+    if (d0 === today0()) w.end = now;
+    commit(w);
+    return w;
+  }
+  function setEntry(wid, i, weight, reps, sets) {
+    const w = S.db.workouts[wid];
+    if (!w || !w.ex || !w.ex[i]) return;
+    w.ex[i].sets = uniform(weight, reps, sets);
+    commit(w);
+  }
+  function removeEntry(wid, i) {
+    const w = S.db.workouts[wid];
+    if (!w || !w.ex || !w.ex[i]) return;
+    w.ex.splice(i, 1);
+    if (!stats(w).sets) removeWorkout(w.id); else commit(w);
+  }
+  // "25 lb · 8×3". Sets that differ are listed in runs: "25 lb · 8×2, 30 lb · 6×1".
+  function brief(sets, unit) {
+    const runs = [];
+    sets.forEach(s => {
+      const k = runs[runs.length - 1], wt = s.w || 0;
+      if (k && k.w === wt && k.r === s.r) k.n++; else runs.push({ w: wt, r: s.r, n: 1 });
+    });
+    return runs.map(k => `${k.w ? fmtW(k.w) + ' ' + unit + ' · ' : ''}${k.r}×${k.n}`).join(', ');
+  }
+
+  // ---------- days ----------
+  // Every day with something logged, newest first: its muscles and its entries.
+  let dz = null;
+  function days() {
+    if (dz && dz.ver === S.ver) return dz.list;
+    const by = {}, unit = P().unit;
+    for (const w of index().list) {
+      const t = startOfDay(w.start);
+      (w.ex || []).forEach((e, i) => {
+        const sets = (e.sets || []).filter(s => s.done && s.r > 0);
+        if (!sets.length) return;
+        const d = by[t] || (by[t] = { t, muscles: [], items: [], wids: [] });
+        const a = entryArea(e);
+        if (!d.muscles.includes(a)) d.muscles.push(a);
+        if (!d.wids.includes(w.id)) d.wids.push(w.id);
+        d.items.push({ wid: w.id, i, id: e.id, area: a, sets, unit: w.unit || unit });
+      });
+    }
+    const list = Object.values(by).sort((a, b) => b.t - a.t);
+    dz = { ver: S.ver, list, by };
+    return list;
+  }
+  const day = t => { days(); return dz.by[startOfDay(t)] || null; };
+  function removeDay(t) { const d = day(t); if (d) d.wids.slice().forEach(removeWorkout); }
+
+  // ---------- the goal: a set number of muscles a day, one exercise or more each ----------
+  const goal = () => P().goal || 3;
+  // Days in a row that reached the goal. Today counts once it is reached and does not break the run before that.
+  function streak() {
+    const g = goal(), hit = t => { const d = day(t); return !!d && d.muscles.length >= g; };
+    let t = today0(), n = 0;
+    if (!hit(t)) t = addDays(t, -1);
+    while (hit(t)) { n++; t = addDays(t, -1); }
+    return n;
+  }
+  // The last n days, oldest first, with how many muscles each one had
+  function lastDays(n) {
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) { const t = addDays(today0(), -i), d = day(t); out.push({ t, n: d ? d.muscles.length : 0 }); }
+    return out;
+  }
+  // Days each muscle was logged on, in the last n days
+  function muscleDays(n) {
+    const from = addDays(today0(), -(n - 1)), out = {};
+    days().forEach(d => { if (d.t >= from) d.muscles.forEach(m => { out[m] = (out[m] || 0) + 1; }); });
+    return out;
+  }
+
+  // ---------- muscles ----------
+  const TOP = 8; // how many muscles the priority list holds
   const prio = id => { const v = (P().va || {})[id]; return v == null ? AREA[id].va : v; };
-  function target(id) {
-    const own = (P().tg || {})[id];
-    if (own != null) return own;
-    const top = P().top || 14;
-    return Math.max(1, Math.round(3 + prio(id) / 100 * (top - 3)));
-  }
-  // Sets per area between two times. A set counts in full for the area it was logged under
-  // and as half for every other area the exercise works.
-  function areaSets(from, to) {
-    const out = {};
-    for (const w of index().list) {
-      if (w.start < from || w.start >= to) continue;
-      for (const e of w.ex || []) {
-        const n = (e.sets || []).filter(s => s.done && s.r > 0).length;
-        if (!n) continue;
-        const ex = exercise(e.id), main = entryArea(e);
-        out[main] = (out[main] || 0) + n;
-        const helpers = new Set(ex.sec || []); helpers.add(ex.area); helpers.delete(main);
-        helpers.forEach(m => { out[m] = (out[m] || 0) + n * 0.5; });
-      }
-    }
-    return out;
-  }
-  function lastTrained(before) {
-    const out = {};
-    for (const w of index().list) {
-      if (before && w.start >= before) continue;
-      for (const e of w.ex || []) {
-        if (!(e.sets || []).some(s => s.done && s.r > 0)) continue;
-        const m = entryArea(e);
-        if (!out[m]) out[m] = w.start;
-      }
-    }
-    return out;
-  }
-  /* The board: every area with its priority, rank and sets in the last 7 days against its target.
-     due says how much an area needed training when the day began:
-     priority × how far short of the weekly target × how recovered.
-     It ignores today's sets on purpose, so the day's cue stays the same list while you work through it. */
+  /* The board: every muscle with its priority, when it was last logged and whether it is in today.
+     top is the priority list, highest score first. rest is every other muscle, A to Z. */
   let bd = null;
   function board() {
-    const day = today0();
-    if (bd && bd.ver === S.ver && bd.day === day) return bd;
-    const sets = areaSets(addDays(day, -6), addDays(day, 1)), was = areaSets(addDays(day, -7), day);
-    const last = lastTrained(), lastWas = lastTrained(day), now = {};
-    index().list.filter(w => w.start >= day).forEach(w => { const m = stats(w).mus; for (const id in m) now[id] = (now[id] || 0) + m[id]; });
-    const scores = [...new Set(AREAS.map(a => prio(a.id)).filter(v => v > 0))].sort((a, b) => b - a);
-    const rows = AREAS.map(a => {
-      const pr = prio(a.id), tg = target(a.id), n = sets[a.id] || 0, t = last[a.id] || 0;
-      const short = Math.max(0, 1 - (was[a.id] || 0) / tg);
-      const ready = lastWas[a.id] ? Math.min(1, daysAgo(lastWas[a.id]) / (a.rest || 2)) : 1;
-      return { a, id: a.id, pr, rank: pr > 0 ? scores.indexOf(pr) + 1 : 0, tg, n, t, today: now[a.id] || 0, due: (0.08 + 0.92 * pr / 100) * short * ready };
-    });
-    let num = 0, den = 0;
-    rows.forEach(x => { if (x.pr > 0) { num += x.pr * Math.min(1, x.n / x.tg); den += x.pr; } });
-    bd = { ver: S.ver, day, rows, by: Object.fromEntries(rows.map(x => [x.id, x])), score: den ? num / den : 0 };
+    const d0 = today0();
+    if (bd && bd.ver === S.ver && bd.day === d0) return bd;
+    const last = {}, now = {}, td = day(d0);
+    days().forEach(d => d.muscles.forEach(m => { if (!last[m]) last[m] = d.t; }));
+    if (td) td.items.forEach(x => { now[x.area] = (now[x.area] || 0) + 1; });
+    const rows = AREAS.map(a => ({ a, id: a.id, pr: prio(a.id), t: last[a.id] || 0, today: now[a.id] || 0 }));
+    const top = rows.filter(x => x.pr > 0).sort((x, y) => y.pr - x.pr).slice(0, TOP);
+    const rest = rows.filter(x => !top.includes(x)).sort((x, y) => x.a.name.localeCompare(y.a.name));
+    bd = { ver: S.ver, day: d0, rows, by: Object.fromEntries(rows.map(x => [x.id, x])), top, rest, done: td ? td.muscles.length : 0 };
     return bd;
   }
-  // Today's cue: the most due areas, spread across the body so one region does not fill the list.
-  function cue() {
-    const left = board().rows.filter(x => x.due > 0.04), out = [], used = {}, n = P().cue || 6;
-    while (out.length < n && left.length) {
-      let bi = 0, bv = -1;
-      left.forEach((x, i) => { const v = x.due * Math.pow(0.88, used[x.a.region] || 0); if (v > bv + 1e-9) { bv = v; bi = i; } });
-      const x = left.splice(bi, 1)[0];
-      used[x.a.region] = (used[x.a.region] || 0) + 1;
-      out.push(x);
-    }
-    return out.sort((a, b) => b.pr - a.pr).map(x => x.id);
-  }
-  // Exercises for an area: the ones done most recently first, then the built-in order.
-  function areaExercises(id, w) {
-    const tOf = e => { const s = w ? lastSession(e.id, w) : sessions(e.id)[sessions(e.id).length - 1]; return s ? s.t : 0; };
+  // Exercises for a muscle: the ones done most recently first, then the built-in order.
+  function areaExercises(id) {
+    const tOf = e => { const s = sessions(e.id); return s.length ? s[s.length - 1].t : 0; };
     return allExercises().filter(e => e.area === id).map(e => ({ e, t: tOf(e) }))
       .sort((a, b) => (b.t - a.t) || (a.e.order - b.e.order)).map(x => x.e);
   }
-  // Change in each lift between its first and latest session inside the range
-  function trends(from) {
-    const out = [];
-    const byEx = index().byEx;
+  // Every exercise that has been logged, most recent first, with its top weight per session
+  // (or its best reps when no weight was used).
+  function lifts() {
+    const out = [], byEx = index().byEx;
     for (const id in byEx) {
-      const all = byEx[id], arr = all.filter(s => s.t >= from);
-      if (!arr.length) continue;
-      const first = arr[0], last = arr[arr.length - 1];
-      out.push({
-        id, area: exercise(id).area, mode: all.mode, n: arr.length, total: all.length, points: arr.map(s => ({ t: s.t, v: s.best })),
-        first: first.best, last: last.best, lastT: last.t, ups: arr.filter(s => s.up).length,
-        delta: last.best - first.best, pct: arr.length > 1 && first.best ? (last.best - first.best) / first.best : null
-      });
+      const arr = byEx[id], mode = arr.mode, v = s => mode === 'reps' ? s.reps : s.top, last = arr[arr.length - 1];
+      out.push({ id, area: exercise(id).area, mode, n: arr.length, first: v(arr[0]), last: v(last), lastT: last.t, points: arr.map(s => ({ t: s.t, v: v(s) })) });
     }
-    return out.sort((a, b) => b.n - a.n || b.lastT - a.lastT);
+    return out.sort((a, b) => b.lastT - a.lastT);
   }
   function exportData() {
     return JSON.stringify({
@@ -565,14 +459,14 @@ window.Lift = (function () {
   }
 
   return {
-    S, REGIONS, AREAS, AREA, areaId, RANGES, DAY, MONTHS, MONTHS_LONG, DAYS, DAYS_LONG,
+    S, REGIONS, AREAS, AREA, areaId, DAY, MONTHS, MONTHS_LONG, DAYS, DAYS_LONG,
     boot, signIn, signUp, signOut, changePassword, status, invite, sync, pending,
     P, touchProfile, removeWorkout,
     exercise, allExercises, addCustom, entryArea,
-    conv, fmtW, fmtInt, fmtSets, fmtDate, fmtAgo, fmtClock, setsText, startOfDay, addDays, e1rm,
-    workouts, sessions, lastSession, bestBefore, range, step, planFor, setVs,
-    today0, todayWorkout, blank, entryOf, logSet, removeSet, closeOpen,
-    stats, muscleLabel, title, prio, target, board, cue, areaExercises, trends, exportData,
-    prs: () => index().prs
+    conv, fmtW, fmtInt, fmtDate, fmtAgo, startOfDay, addDays,
+    workouts, sessions, today0, closeOpen,
+    isoDay, parseDay, logEntry, setEntry, removeEntry, brief,
+    days, day, removeDay, goal, streak, lastDays, muscleDays,
+    prio, board, areaExercises, lifts, exportData
   };
 })();
