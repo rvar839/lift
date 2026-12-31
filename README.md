@@ -9,6 +9,7 @@ A lifting log made for the iPhone. Three tabs: Log, Analytics, History. The goal
 - **Log**: today's count against the goal, a search for any muscle or exercise, then the muscles. The 8 with the highest priority are listed first in rank order; every other muscle follows from A to Z. A muscle logged today gets a tick.
 - **The form**: tap a muscle (or an exercise in the search) and fill in one form: date (today unless changed), exercise, weight, reps × sets (8 × 3 unless changed). Tap Log and it is saved. There is no timer and no set-by-set tracking.
 - **Last time**: picking an exercise done before shows its last three dates with weight and reps × sets, and fills in the weight used last time. The search and the exercise list show the same line under each exercise.
+- **Reference photos and videos**: optional. Under a picked exercise on the form, and on its Analytics page, Add a reference photo or video opens the photo library or the camera. Saved ones show as a strip of thumbnails; tap one to see it full size or delete it. They are kept on that device only and are not synced to the account or put in the export. Photos are saved at 1600 px on the long side; a video can be up to 200 MB.
 - **Analytics**: the day streak, goal days in the past week, days logged, muscles per day for the last 14 days against the goal, days each muscle was logged in the last 30 days, and every exercise with its latest top weight and the change since the first time. Tap an exercise for its chart.
 - **History**: every day logged, with its muscles. Open a day to change or delete a line, or delete the day.
 
@@ -27,7 +28,7 @@ There is no build step. GitHub Pages serves the files from `main`.
 - `index.html`: the page shell
 - `styles.css`: all styling. One typeface, Archivo (`archivo.woff2`, bundled, no outside requests)
 - `exercises.js`: the body regions, the muscles with their default scores, and the built-in exercise list. Exercises marked `mine` come from Exercises 2018; `star` marks the ones rated 10 there, and `link` is the demo video saved with it
-- `core.js`: accounts, saving, sync, the log and its numbers (days, goal, streak, priorities)
+- `core.js`: accounts, saving, sync, the log and its numbers (days, goal, streak, priorities), and the reference photos and videos (IndexedDB database `lift-media`)
 - `app.js`: every screen
 - `sw.js`: keeps the app opening with no signal
 - `manifest.webmanifest`, `icon-180.png`, `icon-512.png`, `icon.svg`: Add to Home Screen

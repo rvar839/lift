@@ -17,7 +17,9 @@
     x: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
     left: svg('<path d="M15 5l-7 7 7 7"/>'),
     right: svg('<path d="M9 5l7 7-7 7"/>'),
-    search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>')
+    search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>'),
+    plus: svg('<path d="M12 5.5v13M5.5 12h13"/>'),
+    play: svg('<path d="M9 6.5v11l9-5.5z" fill="currentColor"/>')
   };
 
   const U = {
@@ -39,7 +41,7 @@
     if (n > 0) history.go(-n);
   }
   addEventListener('popstate', e => {
-    U.layers.splice(Math.min(U.layers.length, (e.state && e.state.d) || 0));
+    U.layers.splice(Math.min(U.layers.length, (e.state && e.state.d) || 0)).forEach(l => { if (l.url) URL.revokeObjectURL(l.url); });
     render();
   });
   function toast(msg) {
@@ -303,6 +305,15 @@
         ${cut ? `<button type="button" class="row all" data-a="ex-all"><span class="row-l"><b>Show all ${total}</b></span></button>` : ''}</div>` : '');
   }
 
+  // Reference photos and videos for an exercise. Optional: with none saved it is one quiet button.
+  function refs(id) {
+    const list = L.mediaOf(id);
+    if (!list.length) return `<button type="button" class="ref-add" data-a="ref-add" data-id="${esc(id)}">${I.plus}<span>Add a reference photo or video</span></button>`;
+    return `<div class="refs"><small>Reference</small><div class="ref-strip">${list.map((m, n) => `<button type="button" class="rtile${m.kind === 'video' ? ' vid' : ''}" data-a="ref-open" data-ex="${esc(id)}" data-id="${m.id}" aria-label="Open reference ${m.kind} ${n + 1}">
+        ${m.thumb ? `<img src="${m.thumb}" alt="">` : ''}${m.kind === 'video' ? `<i>${I.play}</i>` : ''}</button>`).join('')}
+      <button type="button" class="rtile add" data-a="ref-add" data-id="${esc(id)}" aria-label="Add a reference photo or video">${I.plus}</button></div></div>`;
+  }
+
   const PAGES = {
     // The log form: date, exercise, weight, reps × sets. One button.
     form(l, i) {
@@ -312,7 +323,7 @@
         <form data-s="log" novalidate autocomplete="off">
           <label class="f"><span>Date</span><input type="date" data-i="fdate" value="${esc(l.date)}" max="${L.isoDay(Date.now())}" required></label>
           <div class="f"><span id="ex-label">Exercise</span>
-            ${ex ? `<div class="picked"><b>${esc(ex.name)}</b><button type="button" class="icon sm" data-a="ex-clear" aria-label="Change exercise">${I.x}</button></div>${prior(ex.id)}`
+            ${ex ? `<div class="picked"><b>${esc(ex.name)}</b><button type="button" class="icon sm" data-a="ex-clear" aria-label="Change exercise">${I.x}</button></div>${prior(ex.id)}${refs(ex.id)}`
               : `<input data-i="fex" value="${esc(l.exName)}" placeholder="Pick one, or type your own" autocorrect="off" autocapitalize="sentences" enterkeyhint="done" aria-labelledby="ex-label">
                  <div id="ex-sug">${sugList(l)}</div>`}
           </div>
@@ -326,15 +337,30 @@
 
     lift(l, i) {
       const ex = L.exercise(l.id), t = L.lifts().find(x => x.id === l.id);
-      let body = '<p class="note">Not logged yet.</p>';
+      let body = `<p class="note">Not logged yet.</p>${refs(l.id)}`;
       if (t) {
         const arr = L.sessions(l.id), first = t.points[0];
         body = `<div class="score"><b class="num">${valText(t.last, t.mode)}</b><small>${t.mode === 'reps' ? 'best set' : 'top weight'}${t.n > 1 ? `, ${deltaTag(t.last - t.first, t.mode)} since ${L.fmtDate(first.t)}` : ''}</small></div>
           <div class="card">${lineChart(t.points, v => valText(v, t.mode))}</div>
+          ${refs(l.id)}
           <h3>Every time</h3><div class="list">${arr.slice().reverse().slice(0, 60).map(s => `<button class="row" data-a="open-day" data-t="${L.startOfDay(s.t)}">
             <span class="row-l"><b>${L.fmtDate(s.t)}</b></span><span class="row-r wide"><b class="num">${esc(L.brief(s.sets, unit()))}</b></span></button>`).join('')}</div>`;
       }
       return `${pageHead(L.AREA[ex.area].name)}<main class="scroll" data-scroll="L${i}"><h1 class="title sm">${esc(ex.name)}</h1>${body}</main>`;
+    },
+
+    // One reference photo or video, full size
+    media(l, i) {
+      const m = L.mediaOf(l.ex).find(x => x.id === l.id), name = L.exercise(l.ex).name;
+      if (!m) return `${pageHead('Reference')}<main class="scroll"><p class="note">This reference was deleted.</p></main>`;
+      const view = l.failed ? '<p class="note">This file could not be opened on this device.</p>'
+        : !l.url ? '<p class="note">Opening</p>'
+        : m.kind === 'video' ? `<video class="media" src="${l.url}" controls playsinline preload="metadata" aria-label="Reference video for ${esc(name)}"></video>`
+        : `<img class="media" src="${l.url}" alt="Reference photo for ${esc(name)}">`;
+      return `${pageHead('Reference')}<main class="scroll" data-scroll="L${i}"><h1 class="title sm">${esc(name)}</h1>
+        ${view}
+        <p class="note">Added ${L.fmtDate(m.t)}. Kept on this device only.</p>
+        <button class="btn danger-quiet" data-a="ask-ref-del">Delete this ${m.kind}</button></main>`;
     },
 
     day(l, i) {
@@ -451,6 +477,25 @@
     'ex-pick': d => { const l = top(); pickEx(l, d.id); l.error = ''; render(); },
     'ex-clear': () => { const l = top(); l.exId = null; l.exName = ''; l.w = ''; render(); const el = root.querySelector('input[data-i="fex"]'); if (el) el.focus(); },
     'ex-all': () => { const l = top(); l.all = true; const el = document.getElementById('ex-sug'); if (el) el.innerHTML = sugList(l); },
+    // reference photos and videos
+    'ref-add': d => { picker.dataset.ex = d.id; picker.value = ''; picker.click(); },
+    'ref-open': d => {
+      const m = L.mediaOf(d.ex).find(x => x.id === d.id);
+      if (!m) return;
+      const l = { k: 'page', name: 'media', ex: d.ex, id: d.id, url: null, failed: false };
+      open(l);
+      L.mediaBlob(m).then(b => {
+        const url = URL.createObjectURL(b);
+        if (!U.layers.includes(l)) return URL.revokeObjectURL(url);
+        l.url = url; render();
+      }).catch(() => { l.failed = true; if (U.layers.includes(l)) render(); });
+    },
+    'ask-ref-del': () => {
+      const v = top(), m = L.mediaOf(v.ex).find(x => x.id === v.id);
+      if (!m) return;
+      open({ k: 'sheet', name: 'confirm', title: `Delete this ${m.kind}?`, body: 'It is removed from this exercise on this device. Your log is not changed.', cta: 'Delete', danger: true,
+        fn: () => L.removeMedia(m).then(() => { toast('Deleted'); back(2); }).catch(() => toast('Could not delete it')) });
+    },
     'open-lift': d => open({ k: 'page', name: 'lift', id: d.id }),
     'open-day': d => open({ k: 'page', name: 'day', t: Number(d.t) }),
     'edit-entry': d => {
@@ -509,6 +554,29 @@
     l.exId = id; l.exName = e.name;
     if (l.w === '' && s && s.top) l.w = L.fmtW(s.top).replace(/,/g, '');
   }
+
+  // ---------- adding a reference ----------
+  // The file picker sits outside the app root, so a redraw while the photo library is open cannot lose the choice.
+  const picker = document.createElement('input');
+  picker.type = 'file'; picker.accept = 'image/*,video/*'; picker.multiple = true; picker.hidden = true;
+  picker.setAttribute('aria-hidden', 'true'); picker.tabIndex = -1;
+  document.body.appendChild(picker);
+  const REF_ERR = {
+    type: 'Choose a photo or a video.', big: 'That video is over 200 MB. Trim it and try again.',
+    unreadable: 'That file could not be read.', storage: 'No room left on this device to save it.'
+  };
+  picker.addEventListener('change', async () => {
+    const files = [...picker.files], id = picker.dataset.ex;
+    if (!files.length || !id || !S.session) return;
+    toast(files.length > 1 ? `Adding ${files.length}` : 'Adding');
+    let ok = 0, err = '';
+    for (const f of files) {
+      try { await L.addMedia(id, f); ok++; } catch (e) { err = REF_ERR[e.message] || REF_ERR.unreadable; }
+    }
+    picker.value = '';
+    if (typing()) U.pendingRender = true; else render();
+    toast(err ? (ok ? `Added ${ok}. ${err}` : err) : ok > 1 ? `Added ${ok}` : 'Added');
+  });
 
   // ---------- typing ----------
   const IN = {
@@ -611,7 +679,8 @@
     if (what === 'status') return;
     if (what === 'signed-out') { U.layers.length = 0; U.auth.error = 'You were signed out. Sign in again.'; render(); loadStatus(); return; }
     L.closeOpen();
-    if (typing()) U.pendingRender = true; else render();
+    // a redraw would restart a video that is playing, so it waits until that page closes
+    if (typing() || (top() && top().name === 'media')) U.pendingRender = true; else render();
   };
   history.replaceState({ d: 0 }, '');
   L.boot();

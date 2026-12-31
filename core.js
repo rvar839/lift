@@ -1,4 +1,4 @@
-/* Lift core: accounts, local storage, cloud sync, the log and its numbers.
+/* Lift core: accounts, local storage, cloud sync, the log and its numbers, reference photos and videos.
    No UI in this file. app.js draws the screens. */
 window.Lift = (function () {
   'use strict';
@@ -91,7 +91,7 @@ window.Lift = (function () {
     });
     addEventListener('online', () => sync());
     setInterval(() => { if (!document.hidden && pending() > 0) sync(); }, 45000);
-    if (S.session) sync();
+    if (S.session) { sync(); loadMedia(); }
   }
 
   // ---------- accounts ----------
@@ -100,6 +100,7 @@ window.Lift = (function () {
     write(K.session, S.session);
     S.db = loadDb(r.user.id);
     S.ver++;
+    loadMedia();
   }
   async function signIn(username, password) {
     const r = await rpc('lift_sign_in', { p_username: username.trim(), p_secret: await derive(username, password) });
@@ -120,6 +121,7 @@ window.Lift = (function () {
   function dropSession() {
     saveNow();
     S.session = null; S.db = null; S.ver++;
+    M.uid = null; M.by = {};
     try { localStorage.removeItem(K.session); } catch (e) { /* ignore */ }
   }
   async function signOut() {
@@ -227,6 +229,106 @@ window.Lift = (function () {
   }
   // The area an exercise was logged under. Usually its own main area.
   const entryArea = e => areaId(e.a) || exercise(e.id).area;
+
+  // ---------- reference photos and videos ----------
+  // A photo or video kept under an exercise, to look at before a set. They stay on this device
+  // (IndexedDB), filed by account and exercise. They are not sent to the account: a video is far
+  // too big for the sync. `meta` holds the small record with its thumbnail, `data` the file itself.
+  const MEDIA_MAX = 200 * 1048576;
+  const M = { uid: null, by: {} };
+  let mdb = null;
+  const idb = () => mdb || (mdb = new Promise((res, rej) => {
+    const r = indexedDB.open('lift-media', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('meta', { keyPath: 'id' }).createIndex('uid', 'uid'); r.result.createObjectStore('data'); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = r.onblocked = () => { mdb = null; rej(r.error); };
+  }));
+  async function mtx(mode, fn) {
+    const d = await idb();
+    return new Promise((res, rej) => {
+      const t = d.transaction(['meta', 'data'], mode), r = fn(t.objectStore('meta'), t.objectStore('data'));
+      t.oncomplete = () => res(r && r.result);
+      t.onerror = t.onabort = () => rej(t.error || new Error('storage'));
+    });
+  }
+  async function loadMedia() {
+    const uid = S.session && S.session.user.id;
+    M.uid = uid; M.by = {};
+    if (!uid) return;
+    try {
+      const all = await mtx('readonly', meta => meta.index('uid').getAll(uid));
+      if (M.uid !== uid) return;
+      const by = {};
+      (all || []).sort((a, b) => a.t - b.t).forEach(m => { (by[m.ex] || (by[m.ex] = [])).push(m); });
+      M.by = by;
+      if (all && all.length) S.onChange('media');
+    } catch (e) { /* no storage here (some private modes): the app works without it */ }
+  }
+  const mediaOf = id => M.by[id] || [];
+  const canvasOf = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  // A small square cut from the middle, for the strip under the exercise
+  function squareThumb(src, w, h) {
+    const n = 200, c = canvasOf(n, n), k = Math.min(w, h);
+    c.getContext('2d').drawImage(src, (w - k) / 2, (h - k) / 2, k, k, 0, 0, n, n);
+    return c.toDataURL('image/jpeg', 0.72);
+  }
+  function readImage(file) {
+    return new Promise((res, rej) => {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = () => { URL.revokeObjectURL(url); res(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('unreadable')); };
+      img.src = url;
+    });
+  }
+  // Photos are saved at 1600 px on the long side, which is plenty on a phone and keeps them small.
+  async function shrinkPhoto(file) {
+    const img = await readImage(file), w = img.naturalWidth, h = img.naturalHeight;
+    if (!w || !h) throw new Error('unreadable');
+    const k = Math.min(1, 1600 / Math.max(w, h)), c = canvasOf(Math.round(w * k), Math.round(h * k));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.85));
+    if (!blob) throw new Error('unreadable');
+    return { blob, thumb: squareThumb(img, w, h) };
+  }
+  // A frame from the start of the video. Some phones will not give one; the strip then shows a play mark alone.
+  function videoThumb(file) {
+    return new Promise(res => {
+      const v = document.createElement('video'), url = URL.createObjectURL(file);
+      let over = false;
+      const end = out => { if (over) return; over = true; v.removeAttribute('src'); try { v.load(); } catch (e) { /* ignore */ } URL.revokeObjectURL(url); res(out); };
+      v.muted = true; v.playsInline = true; v.preload = 'auto';
+      v.onloadeddata = () => { try { v.currentTime = Math.min(0.2, (v.duration || 1) / 2); } catch (e) { end(''); } };
+      v.onseeked = () => { try { end(v.videoWidth ? squareThumb(v, v.videoWidth, v.videoHeight) : ''); } catch (e) { end(''); } };
+      v.onerror = () => end('');
+      setTimeout(() => end(''), 3000);
+      v.src = url;
+    });
+  }
+  // Saves one file under an exercise. Throws 'type', 'big', 'unreadable' or 'storage'.
+  async function addMedia(exId, file) {
+    const uid = S.session.user.id, video = /^video\//.test(file.type), photo = /^image\//.test(file.type);
+    if (!video && !photo) throw new Error('type');
+    if (video && file.size > MEDIA_MAX) throw new Error('big');
+    let blob = file, thumb = '';
+    if (photo) ({ blob, thumb } = await shrinkPhoto(file)); else thumb = await videoThumb(file);
+    const m = { id: uuid(), uid, ex: exId, kind: video ? 'video' : 'photo', mime: blob.type || file.type, size: blob.size, thumb, t: Date.now() };
+    let buf;
+    try { buf = await blob.arrayBuffer(); } catch (e) { throw new Error('unreadable'); }
+    try { await mtx('readwrite', (meta, data) => { meta.put(m); data.put(buf, m.id); }); } catch (e) { throw new Error('storage'); }
+    if (M.uid === uid) (M.by[exId] || (M.by[exId] = [])).push(m);
+    // ask the phone not to clear these when it runs short of space
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
+    return m;
+  }
+  async function mediaBlob(m) {
+    const buf = await mtx('readonly', (meta, data) => data.get(m.id));
+    if (!buf) throw new Error('missing');
+    return new Blob([buf], { type: m.mime });
+  }
+  async function removeMedia(m) {
+    await mtx('readwrite', (meta, data) => { meta.delete(m.id); data.delete(m.id); });
+    M.by[m.ex] = mediaOf(m.ex).filter(x => x.id !== m.id);
+  }
 
   // ---------- units and formatting ----------
   const conv = (w, from, to) => (!w || from === to) ? w : (from === 'kg' ? w * 2.2046226 : w / 2.2046226);
@@ -463,6 +565,7 @@ window.Lift = (function () {
     boot, signIn, signUp, signOut, changePassword, status, invite, sync, pending,
     P, touchProfile, removeWorkout,
     exercise, allExercises, addCustom, entryArea,
+    mediaOf, addMedia, mediaBlob, removeMedia,
     conv, fmtW, fmtInt, fmtDate, fmtAgo, startOfDay, addDays,
     workouts, sessions, today0, closeOpen,
     isoDay, parseDay, logEntry, setEntry, removeEntry, brief,

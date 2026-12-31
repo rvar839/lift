@@ -232,6 +232,21 @@ small.ref { color: var(--ink); font-weight: 600; font-stretch: 92%; font-variant
 .prior li:first-child { color: var(--ink); }
 .prior li:first-child b { font-size: 20px; font-weight: 750; }
 .prior.none { margin: 8px 0 0; color: var(--ink2); font-size: 15px; }
+.ref-add { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 4px; padding: 0 6px; color: var(--ink2); font-size: 15px; font-weight: 600; }
+.ref-add svg { width: 18px; height: 18px; }
+.ref-add:active, .rtile:active { opacity: .6; }
+.refs { margin-top: 8px; padding: 12px 0 12px 14px; border-radius: 14px; background: var(--surface); }
+.refs small { display: block; font-size: 13px; font-weight: 650; margin-bottom: 8px; }
+.ref-strip { display: flex; gap: 8px; overflow-x: auto; padding-right: 14px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.ref-strip::-webkit-scrollbar { display: none; }
+.rtile { position: relative; flex: none; width: 72px; height: 72px; border-radius: 12px; overflow: hidden; background: var(--track); display: grid; place-items: center; color: var(--ink2); }
+.rtile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.rtile i { position: relative; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(14, 17, 22, .62); color: #fff; }
+.rtile i svg { width: 18px; height: 18px; }
+.rtile.add { background: none; border: 1.5px dashed var(--ink3); }
+.card + .refs { margin-top: 16px; }
+.note + .ref-add { margin-top: 0; }
+.media { display: block; width: 100%; max-height: 68vh; object-fit: contain; border-radius: 16px; background: #000; }
 .hint { color: var(--ink2); font-size: 14.5px; margin: 8px 4px 0; }
 .list.tight { margin-top: 8px; border-radius: 14px; }
 .list.tight .row { min-height: 52px; padding: 8px 14px; }
